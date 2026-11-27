@@ -4,9 +4,10 @@ Lets Claude send email through your own SMTP server, check replies over IMAP, an
 
 ## Install
 ```bash
-claude plugin marketplace add /path/to/email-plugin   # or put it in a marketplace repo
-claude --plugin-dir /path/to/email-plugin             # quick local test
+claude plugin marketplace add extramiltech-rgb/email-plugin
+claude plugin install email-smtp-imap@email-plugin
 ```
+Or test a local clone without installing: `claude --plugin-dir /path/to/email-plugin`
 
 ## Set up an account
 Recommended (the password stays out of the chat):

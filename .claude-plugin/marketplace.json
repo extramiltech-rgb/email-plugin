@@ -1,0 +1,12 @@
+{
+  "name": "email-plugin",
+  "owner": { "name": "extramiltech-rgb" },
+  "plugins": [
+    {
+      "name": "email-smtp-imap",
+      "source": "./",
+      "description": "Send email via SMTP, check replies via IMAP, with cPanel presets. Credentials and mail cache stored locally.",
+      "version": "1.0.0"
+    }
+  ]
+}
