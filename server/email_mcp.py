@@ -5,10 +5,15 @@ Standard library only. Provides SMTP sending and IMAP reading for one or more
 accounts, with a cPanel preset. All state lives in EMAIL_PLUGIN_HOME
 (default ~/.claude-email):
 
-  accounts.json        account settings + credentials (chmod 600)
-  sent.jsonl           log of every message sent
-  cache/<account>/     fetched messages saved as .eml
-  drafts/              free for Claude/user to keep drafts
+  accounts.json              account settings; passwords encrypted (see secretbox.py)
+  mailboxes/<account>/       everything for one account, deleted with the account:
+      sent.jsonl             log of every message sent
+      cache/<folder>/        fetched messages saved as .eml (+ attachments)
+      drafts/                free for Claude/user to keep drafts
+
+Which account a chat uses: explicit `account` argument > choice made in this chat
+(email_use_account, scope "chat") > choice for this project folder (scope
+"project") > the global default.
 
 Setup: ask Claude to open the setup page (email_open_setup_ui), or run
 `python3 email_mcp.py setup` (web page) / `setup --cli` (terminal prompts).
@@ -21,6 +26,7 @@ import json
 import mimetypes
 import os
 import re
+import shutil
 import smtplib
 import ssl
 import sys
@@ -33,24 +39,73 @@ from pathlib import Path
 
 HOME = Path(os.environ.get("EMAIL_PLUGIN_HOME") or Path.home() / ".claude-email").expanduser()
 ACCOUNTS = HOME / "accounts.json"
-SENT_LOG = HOME / "sent.jsonl"
-CACHE = HOME / "cache"
+MAILBOXES = HOME / "mailboxes"
+PROJECT_DIR = os.path.realpath(os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd())
+SESSION = {"account": None}  # one server process per Claude Code chat
+NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
 TIMEOUT = 30
 PROTOCOL_VERSION = "2024-11-05"
 
 
 # ---------------------------------------------------------------- storage
+import secretbox  # noqa: E402  (same folder)
+
+
 def ensure_home():
-    for d in (HOME, CACHE, HOME / "drafts"):
+    for d in (HOME, MAILBOXES):
         d.mkdir(parents=True, exist_ok=True)
         os.chmod(d, 0o700)
+
+
+def mailbox_dir(name, create=True):
+    if not NAME_RE.match(name or ""):
+        raise ValueError("Account names may only use letters, digits, '.', '_' and '-'.")
+    d = MAILBOXES / name
+    if create:
+        for sub in ("", "cache", "drafts"):
+            (d / sub).mkdir(parents=True, exist_ok=True)
+            os.chmod(d / sub, 0o700)
+    return d
+
+
+def _migrate(data):
+    """Upgrade older layouts: plaintext passwords and shared cache/sent log."""
+    changed = False
+    data.setdefault("projects", {})
+    for n, acc in data["accounts"].items():
+        if "password" in acc:
+            acc["password_enc"] = secretbox.encrypt(acc.pop("password"), HOME)
+            changed = True
+    old_cache, old_log = HOME / "cache", HOME / "sent.jsonl"
+    if old_cache.is_dir():
+        for sub in old_cache.iterdir():
+            if sub.name in data["accounts"]:
+                dest = mailbox_dir(sub.name) / "cache"
+                for item in sub.iterdir():
+                    if not (dest / item.name).exists():
+                        shutil.move(str(item), dest / item.name)
+        shutil.rmtree(old_cache, ignore_errors=True)
+    if old_log.exists():
+        for line in old_log.read_text().splitlines():
+            try:
+                e = json.loads(line)
+            except ValueError:
+                continue
+            if e.get("account") in data["accounts"]:
+                with open(mailbox_dir(e["account"]) / "sent.jsonl", "a") as f:
+                    f.write(line + "\n")
+        old_log.unlink()
+    return changed
 
 
 def load_accounts():
     ensure_home()
     if not ACCOUNTS.exists():
-        return {"default": None, "accounts": {}}
-    return json.loads(ACCOUNTS.read_text())
+        return {"default": None, "accounts": {}, "projects": {}}
+    data = json.loads(ACCOUNTS.read_text())
+    if _migrate(data):
+        save_accounts(data)
+    return data
 
 
 def save_accounts(data):
@@ -63,13 +118,32 @@ def save_accounts(data):
     os.chmod(ACCOUNTS, 0o600)
 
 
+def resolve(data, explicit=None):
+    """Return (account name, why it was chosen) for this chat."""
+    accts = data["accounts"]
+    for name, why in ((explicit, "given in the request"),
+                      (SESSION["account"], "chosen for this chat"),
+                      (data.get("projects", {}).get(PROJECT_DIR), f"chosen for project {PROJECT_DIR}"),
+                      (data.get("default"), "global default")):
+        if name and name in accts:
+            return name, why
+        if name == explicit and explicit:
+            raise ValueError(f"Account '{explicit}' not found. Configured: {list(accts)}.")
+    return None, None
+
+
 def get_account(name=None):
     data = load_accounts()
-    name = name or data.get("default")
-    if not name or name not in data["accounts"]:
-        raise ValueError(f"Account '{name}' not found. Configured: {list(data['accounts'])}. Run /email-setup.")
+    if name and name not in data["accounts"]:  # allow picking by email address
+        name = next((n for n, a in data["accounts"].items() if a["email"].lower() == name.lower()), name)
+    name, _ = resolve(data, name)
+    if not name:
+        raise ValueError(f"No email account set up. Configured: {list(data['accounts'])}. "
+                         "Call email_open_setup_ui so the user can add one.")
     acc = dict(data["accounts"][name])
+    acc["password"] = secretbox.decrypt(acc.pop("password_enc"), HOME)
     acc["name"] = name
+    acc["dir"] = mailbox_dir(name)
     return acc
 
 
@@ -95,7 +169,7 @@ def build_account(a):
         email=address,
         display_name=a.get("display_name", ""),
         username=a.get("username") or address,  # cPanel uses the full address as username
-        password=a["password"],
+        password_enc=a["password_enc"],
         sent_folder=a.get("sent_folder", ""),
     )
     for k in ("smtp_port", "imap_port"):
@@ -248,34 +322,81 @@ def imap_quote(s):
 # ---------------------------------------------------------------- tools
 def t_list_accounts(_):
     data = load_accounts()
+    active, why = resolve(data)
     rows = []
     for n, a in data["accounts"].items():
         rows.append({"name": n, "email": a["email"], "provider": a.get("provider"),
                      "smtp": f'{a["smtp_host"]}:{a["smtp_port"]} ({a["smtp_security"]})',
                      "imap": f'{a["imap_host"]}:{a["imap_port"]} ({a["imap_security"]})',
-                     "default": n == data.get("default")})
-    return {"storage": str(HOME), "accounts": rows}
+                     "folder": str(MAILBOXES / n), "default": n == data.get("default"),
+                     "projects": [p for p, x in data.get("projects", {}).items() if x == n]})
+    return {"storage": str(HOME), "this_project": PROJECT_DIR,
+            "active_account": active, "active_because": why, "accounts": rows}
+
+
+def t_use(a):
+    data = load_accounts()
+    scope = a.get("scope", "chat")
+    name = a.get("account")
+    if name:
+        name = next((n for n, x in data["accounts"].items()
+                     if n == name or x["email"].lower() == name.lower()), None)
+        if not name:
+            raise ValueError(f"No account '{a['account']}'. Configured: "
+                             f"{[(n, x['email']) for n, x in data['accounts'].items()]}")
+    if scope == "chat":
+        SESSION["account"] = name
+    elif scope == "project":
+        if name:
+            data.setdefault("projects", {})[PROJECT_DIR] = name
+        else:
+            data.get("projects", {}).pop(PROJECT_DIR, None)
+        save_accounts(data)
+    elif scope == "default":
+        if not name:
+            raise ValueError("Give an account to make the default.")
+        data["default"] = name
+        save_accounts(data)
+    active, why = resolve(load_accounts())
+    return {"active_account": active, "email": active and data["accounts"][active]["email"],
+            "active_because": why}
 
 
 def t_configure(a):
     data = load_accounts()
     name = a["name"]
-    if not a.get("password") and name in data["accounts"]:
-        a["password"] = data["accounts"][name]["password"]
+    mailbox_dir(name, create=False)  # validates the name
+    if a.get("password"):
+        a["password_enc"] = secretbox.encrypt(a["password"], HOME)
+    elif name in data["accounts"]:
+        a["password_enc"] = data["accounts"][name]["password_enc"]
+    else:
+        raise ValueError("A password is required for a new account.")
     data["accounts"][name] = build_account(a)
     if a.get("make_default") or not data.get("default"):
         data["default"] = name
     save_accounts(data)
-    return {"saved": name, "default": data["default"], "file": str(ACCOUNTS)}
+    mailbox_dir(name)
+    return {"saved": name, "default": data["default"], "folder": str(MAILBOXES / name),
+            "password_storage": f"encrypted (key in {secretbox.backend_name(HOME)})"}
 
 
 def t_remove(a):
     data = load_accounts()
-    data["accounts"].pop(a["name"], None)
-    if data.get("default") == a["name"]:
+    name = a["name"]
+    if name not in data["accounts"]:
+        raise ValueError(f"No account '{name}'.")
+    data["accounts"].pop(name)
+    data["projects"] = {p: n for p, n in data.get("projects", {}).items() if n != name}
+    if data.get("default") == name:
         data["default"] = next(iter(data["accounts"]), None)
+    if SESSION["account"] == name:
+        SESSION["account"] = None
     save_accounts(data)
-    return {"removed": a["name"]}
+    d = mailbox_dir(name, create=False)
+    if d.resolve().parent == MAILBOXES.resolve() and d.exists():
+        shutil.rmtree(d)
+    return {"removed": name, "deleted_folder": str(d)}
 
 
 def t_test(a):
@@ -340,12 +461,13 @@ def t_send(a):
         except Exception as e:
             saved_to = f"not saved: {e}"
 
-    entry = {"time": time.strftime("%Y-%m-%dT%H:%M:%S"), "account": acc["name"], "to": to, "cc": cc,
+    entry = {"time": time.strftime("%Y-%m-%dT%H:%M:%S"), "account": acc["name"], "from": acc["email"], "to": to, "cc": cc,
              "subject": a["subject"], "message_id": msg["Message-ID"]}
-    with open(SENT_LOG, "a") as f:
+    log = acc["dir"] / "sent.jsonl"
+    with open(log, "a") as f:
         f.write(json.dumps(entry) + "\n")
-    os.chmod(SENT_LOG, 0o600)
-    return {"sent": True, "message_id": msg["Message-ID"], "sent_folder": saved_to}
+    os.chmod(log, 0o600)
+    return {"sent": True, "from": acc["email"], "message_id": msg["Message-ID"], "sent_folder": saved_to}
 
 
 def t_folders(a):
@@ -392,7 +514,7 @@ def t_read(a):
     finally:
         m.logout()
     msg = email.message_from_bytes(raw, policy=email.policy.default)
-    d = CACHE / acc["name"] / re.sub(r"[^\w.-]", "_", folder)
+    d = acc["dir"] / "cache" / re.sub(r"[^\w.-]", "_", folder)
     d.mkdir(parents=True, exist_ok=True)
     eml = d / f"{a['uid']}.eml"
     eml.write_bytes(raw)
@@ -420,11 +542,10 @@ def t_replies(a):
     """Find messages in a folder that reply to a given Message-ID (or to anything we sent)."""
     acc = get_account(a.get("account"))
     ids = [a["message_id"]] if a.get("message_id") else []
-    if not ids and SENT_LOG.exists():
-        for line in SENT_LOG.read_text().splitlines()[-int(a.get("recent_sent", 20)):]:
-            e = json.loads(line)
-            if e["account"] == acc["name"]:
-                ids.append(e["message_id"])
+    log = acc["dir"] / "sent.jsonl"
+    if not ids and log.exists():
+        for line in log.read_text().splitlines()[-int(a.get("recent_sent", 20)):]:
+            ids.append(json.loads(line)["message_id"])
     results = {}
     for mid in ids:
         hits = imap_search(acc, a.get("folder", "INBOX"),
@@ -447,11 +568,17 @@ TOOLS = {
         "Open a local web page (127.0.0.1) where the user can add, edit, test and delete accounts. "
         "Preferred way to set up accounts: the password never enters the chat.",
         {"open_browser": {"type": "boolean"}}),
-    "email_list_accounts": (t_list_accounts, "List configured email accounts and the local storage folder.", {}),
+    "email_list_accounts": (t_list_accounts,
+        "List accounts, their local folders, and which account this chat is using and why.", {}),
+    "email_use_account": (t_use,
+        "Choose which account (name or email address) to use. scope 'chat' = only this conversation "
+        "(default), 'project' = remembered for this project folder, 'default' = global default. "
+        "Omit account with scope chat/project to clear that choice.",
+        {"account": {"type": "string"}, "scope": {"type": "string", "enum": ["chat", "project", "default"]}}),
     "email_configure_account": (t_configure,
         "Add or update an account. provider: 'cpanel' (needs email + optional domain; uses mail.<domain>, "
-        "SMTP 465 SSL, IMAP 993 SSL), 'gmail', 'outlook', or 'custom' (give hosts/ports). Password is stored "
-        "locally in accounts.json (chmod 600). Omit password to keep the existing one.",
+        "SMTP 465 SSL, IMAP 993 SSL), 'gmail', 'outlook', or 'custom' (give hosts/ports). The password is "
+        "encrypted before it is saved. Prefer email_open_setup_ui so the password never enters the chat. Omit password to keep the existing one.",
         {"name": {"type": "string"}, "email": {"type": "string"}, "password": {"type": "string"},
          "provider": {"type": "string", "enum": ["cpanel", "gmail", "outlook", "custom"]},
          "domain": {"type": "string"}, "username": {"type": "string"}, "display_name": {"type": "string"},
@@ -460,7 +587,9 @@ TOOLS = {
          "imap_host": {"type": "string"}, "imap_port": {"type": "integer"},
          "imap_security": {"type": "string", "enum": ["ssl", "starttls", "none"]},
          "sent_folder": {"type": "string"}, "make_default": {"type": "boolean"}}, ["name", "email"]),
-    "email_remove_account": (t_remove, "Delete a stored account.", {"name": {"type": "string"}}, ["name"]),
+    "email_remove_account": (t_remove,
+        "Delete an account AND its local folder (sent log, cached mail, attachments, drafts). "
+        "Permanent: get the user's explicit confirmation first.", {"name": {"type": "string"}}, ["name"]),
     "email_test_connection": (t_test, "Test SMTP and IMAP login for an account.", {"account": {"type": "string"}}),
     "email_send": (t_send,
         "Send an email via SMTP and save a copy to the Sent folder. ONLY call after the user confirmed the "
@@ -508,7 +637,7 @@ def handle(req):
     if method == "initialize":
         return {"protocolVersion": req.get("params", {}).get("protocolVersion", PROTOCOL_VERSION),
                 "capabilities": {"tools": {}},
-                "serverInfo": {"name": "email-smtp-imap", "version": "1.1.0"}}
+                "serverInfo": {"name": "email-smtp-imap", "version": "1.2.0"}}
     if method == "tools/list":
         return {"tools": tool_list()}
     if method == "tools/call":

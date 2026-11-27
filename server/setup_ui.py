@@ -37,7 +37,7 @@ th{color:var(--mut);font-weight:500;border-top:0}.acts button{padding:4px 8px;fo
 #msg{margin-top:12px;white-space:pre-wrap;font-size:14px}.ok{color:var(--ok)}.bad{color:var(--bad)}.mut{color:var(--mut);font-size:13px}
 .hide{display:none}
 </style></head><body><main>
-<h1>Email accounts</h1><p class="sub">Settings are saved on this computer in <code id="path"></code>. Your password stays here and never goes into the Claude chat.</p>
+<h1>Email accounts</h1><p class="sub">Settings are saved on this computer in <code id="path"></code>. Passwords are stored encrypted and never go into the Claude chat. Each account keeps its sent log and saved mail in its own folder.</p>
 
 <div class="card"><h2>Saved accounts</h2><div id="list" class="mut">Loading…</div></div>
 
@@ -46,7 +46,7 @@ th{color:var(--mut);font-weight:500;border-top:0}.acts button{padding:4px 8px;fo
  <div class="row"><label>Provider</label><select name="provider" id="provider">
   <option value="cpanel">cPanel / web hosting</option><option value="gmail">Gmail</option>
   <option value="outlook">Outlook / Microsoft 365</option><option value="custom">Other (enter servers)</option></select></div>
- <div class="row"><label>Account name (a short label)</label><input name="name" required placeholder="work"></div>
+ <div class="row"><label>Account name (a short label)</label><input name="name" required placeholder="work" pattern="[A-Za-z0-9][A-Za-z0-9_.\-]*" title="Letters, digits, dot, dash or underscore"></div>
  <div class="row"><label>Email address</label><input name="email" id="email" type="email" required placeholder="you@yourdomain.com"></div>
  <div class="row"><label>Password <span id="pwhint"></span></label><input name="password" type="password" autocomplete="new-password"></div>
  <div class="row"><label>Display name (optional)</label><input name="display_name" placeholder="Jane Doe"></div>
@@ -80,7 +80,7 @@ async function load(){const d=await api("/api/accounts");$("path").textContent=d
  if(!d.accounts.length){$("list").textContent="None yet. Add one below.";return}
  $("list").innerHTML="<table><tr><th>Name</th><th>Email</th><th>Servers</th><th></th></tr>"+d.accounts.map(a=>
  `<tr><td>${esc(a.name)}${a.default?' <span class="mut">(default)</span>':''}</td><td>${esc(a.email)}</td>
- <td class="mut">SMTP ${esc(a.smtp_host)}:${a.smtp_port}<br>IMAP ${esc(a.imap_host)}:${a.imap_port}</td>
+ <td class="mut">SMTP ${esc(a.smtp_host)}:${a.smtp_port}<br>IMAP ${esc(a.imap_host)}:${a.imap_port}<br>Folder: mailboxes/${esc(a.name)}</td>
  <td class="acts"><button data-a="edit" data-n="${esc(a.name)}">Edit</button><button data-a="test" data-n="${esc(a.name)}">Test</button>
  ${a.default?'':`<button data-a="default" data-n="${esc(a.name)}">Make default</button>`}<button data-a="delete" data-n="${esc(a.name)}">Delete</button></td></tr>`).join("")+"</table>";
  $("list").querySelectorAll("button").forEach(b=>b.onclick=()=>act(b.dataset.a,b.dataset.n,d.accounts.find(x=>x.name==b.dataset.n)));}
@@ -88,7 +88,7 @@ function show(r){const m=$("msg");if(r.error){m.className="bad";m.textContent=r.
  const t=r.test||{};const ok=t.smtp=="OK"&&t.imap=="OK";m.className=ok?"ok":"bad";
  m.textContent=(r.saved?"Saved. ":"")+"Sending (SMTP): "+t.smtp+"\nReading (IMAP): "+t.imap+(ok?"\nAll set. Go back to Claude and ask it to send or check email.":"")}
 async function act(a,n,acc){
- if(a=="delete"&&!confirm("Delete account "+n+"?"))return;
+ if(a=="delete"&&!confirm("Delete account "+n+"?\n\nThis also permanently deletes its folder (mailboxes/"+n+"): sent log, saved emails, attachments and drafts."))return;
  if(a=="edit"){editing=true;$("ftitle").textContent="Edit "+n;for(const k in acc){const el=f.elements[k];if(el&&el.type!="checkbox")el.value=acc[k]??""}
   f.elements.password.value="";$("pwhint").textContent="(leave blank to keep the saved one)";f.elements.name.readOnly=true;$("hint").textContent=H[acc.provider]||"";f.scrollIntoView();return}
  if(a=="test"){$("msg").className="mut";$("msg").textContent="Testing "+n+"…";f.scrollIntoView();show({test:await api("/api/test",{account:n})});return}
@@ -131,10 +131,10 @@ def _make_handler(core):
                 data = core.load_accounts()
                 rows = []
                 for n, a in data["accounts"].items():
-                    r = {k: v for k, v in a.items() if k != "password"}
+                    r = {k: v for k, v in a.items() if k not in ("password", "password_enc")}
                     r.update(name=n, default=n == data.get("default"))
                     rows.append(r)
-                return self._send(200, {"file": str(core.ACCOUNTS), "accounts": rows})
+                return self._send(200, {"file": str(core.HOME), "accounts": rows})
             self._send(404, {"error": "not found"})
 
         def do_POST(self):

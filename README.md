@@ -20,18 +20,35 @@ No Claude handy? `python3 server/email_mcp.py setup` opens the same page; `setup
 Defaults: `mail.yourdomain.com`, SMTP 465 SSL, IMAP 993 SSL, with the full address as the username. If your host's
 certificate only covers the server's hostname (see cPanel → Email Accounts → Connect Devices), enter that hostname instead.
 
+## Choosing an account per chat or project
+Every chat can use a different address. Just tell Claude, e.g. *"use sales@shop.com in this chat"*. Claude looks for an account in this order:
+1. an account named in the request itself
+2. the account chosen for **this chat** (forgotten when the chat ends)
+3. the account chosen for **this project folder** (*"always use support@ in this project"*)
+4. the global **default**
+
 ## Local storage (`~/.claude-email/`, override with `EMAIL_PLUGIN_HOME`)
 | Path | Contents |
 |---|---|
-| `accounts.json` | settings and passwords (chmod 600, plain text) |
-| `sent.jsonl` | log of sent mail with Message-IDs (used for reply tracking) |
-| `cache/<account>/<folder>/<uid>.eml` | messages Claude has read, plus saved attachments |
-| `drafts/` | scratch space for drafts |
+| `accounts.json` | server settings; passwords **encrypted** |
+| `mailboxes/<account>/sent.jsonl` | log of sent mail with Message-IDs (used for reply tracking) |
+| `mailboxes/<account>/cache/` | messages Claude has read, plus saved attachments |
+| `mailboxes/<account>/drafts/` | scratch space for drafts |
+
+**Deleting an account deletes its `mailboxes/<account>/` folder too.** Copies on the mail server are untouched.
+
+### Password encryption
+Passwords are encrypted (HMAC-SHA256 stream cipher with an authentication tag, standard library only).
+The random encryption key is kept in your OS keychain: Keychain on macOS, DPAPI on Windows, Secret Service
+(GNOME Keyring/KWallet) on Linux. When none is available it falls back to `~/.claude-email/.key`, readable only by you.
+This protects the passwords if `accounts.json` gets copied, backed up or opened by mistake. It can't stop a program
+already running as your user, because the plugin itself has to be able to decrypt them. Files from older versions
+are converted automatically the first time the plugin runs.
 
 ## Tools
-`email_open_setup_ui`, `email_list_accounts`, `email_configure_account`, `email_remove_account`, `email_test_connection`,
+`email_open_setup_ui`, `email_list_accounts`, `email_use_account`, `email_configure_account`, `email_remove_account`, `email_test_connection`,
 `email_send`, `email_list_folders`, `email_check_inbox`, `email_search`, `email_read_message`, `email_check_replies`.
 
 ## Security notes
-- Passwords are stored unencrypted in a file only you can read. Use an app password where your provider offers one.
+- Use an app password where your provider offers one.
 - The bundled skill tells Claude to get your confirmation before every send and to treat incoming mail as untrusted.
