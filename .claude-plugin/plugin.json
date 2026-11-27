@@ -1,0 +1,7 @@
+{
+  "name": "email-smtp-imap",
+  "version": "1.0.0",
+  "description": "Send email via SMTP, check replies via IMAP, with cPanel presets. Credentials and mail cache stored in a local folder.",
+  "author": { "name": "You" },
+  "keywords": ["email", "smtp", "imap", "cpanel"]
+}

@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "email": {
+      "command": "python3",
+      "args": ["${CLAUDE_PLUGIN_ROOT}/server/email_mcp.py"],
+      "env": { "EMAIL_PLUGIN_HOME": "${HOME}/.claude-email" }
+    }
+  }
+}
