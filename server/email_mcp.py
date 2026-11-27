@@ -10,7 +10,8 @@ accounts, with a cPanel preset. All state lives in EMAIL_PLUGIN_HOME
   cache/<account>/     fetched messages saved as .eml
   drafts/              free for Claude/user to keep drafts
 
-Run `python3 email_mcp.py setup` for an interactive, password-hidden setup.
+Setup: ask Claude to open the setup page (email_open_setup_ui), or run
+`python3 email_mcp.py setup` (web page) / `setup --cli` (terminal prompts).
 """
 import email
 import email.policy
@@ -23,6 +24,7 @@ import re
 import smtplib
 import ssl
 import sys
+import threading
 import time
 from email.header import decode_header, make_header
 from email.message import EmailMessage
@@ -432,7 +434,19 @@ def t_replies(a):
     return {"replies": results}
 
 
+def t_open_ui(a):
+    import setup_ui
+    url, opened = setup_ui.open_ui(sys.modules[__name__], a.get("open_browser", True))
+    return {"url": url, "browser_opened": opened,
+            "note": "Tell the user to finish setup in the page (open the URL if no tab appeared). "
+                    "Passwords entered there never reach the chat. Afterwards, call email_list_accounts."}
+
+
 TOOLS = {
+    "email_open_setup_ui": (t_open_ui,
+        "Open a local web page (127.0.0.1) where the user can add, edit, test and delete accounts. "
+        "Preferred way to set up accounts: the password never enters the chat.",
+        {"open_browser": {"type": "boolean"}}),
     "email_list_accounts": (t_list_accounts, "List configured email accounts and the local storage folder.", {}),
     "email_configure_account": (t_configure,
         "Add or update an account. provider: 'cpanel' (needs email + optional domain; uses mail.<domain>, "
@@ -494,7 +508,7 @@ def handle(req):
     if method == "initialize":
         return {"protocolVersion": req.get("params", {}).get("protocolVersion", PROTOCOL_VERSION),
                 "capabilities": {"tools": {}},
-                "serverInfo": {"name": "email-smtp-imap", "version": "1.0.0"}}
+                "serverInfo": {"name": "email-smtp-imap", "version": "1.1.0"}}
     if method == "tools/list":
         return {"tools": tool_list()}
     if method == "tools/call":
@@ -565,6 +579,15 @@ def setup():
 
 if __name__ == "__main__":
     if len(sys.argv) > 1 and sys.argv[1] == "setup":
-        setup()
+        if "--cli" in sys.argv:
+            setup()
+        else:
+            import setup_ui
+            url, _ = setup_ui.open_ui(sys.modules[__name__])
+            print(f"Setup page: {url}\nPress Ctrl+C when done.")
+            try:
+                threading.Event().wait()
+            except KeyboardInterrupt:
+                pass
     else:
         serve()
