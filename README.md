@@ -3,7 +3,7 @@
 Lets Claude send email through your own SMTP server, check replies over IMAP, and use cPanel-hosted mailboxes. Uses only the Python 3 standard library (no pip install).
 
 ## Install in Claude Cowork (desktop app)
-1. Download `email-smtp-imap.plugin` from the [latest release](https://github.com/extramiltech-rgb/email-plugin/releases/latest).
+1. Download `email-smtp-imap.plugin` from [`dist/`](https://github.com/extramiltech-rgb/email-plugin/raw/main/dist/email-smtp-imap.plugin).
 2. Drag it into a Cowork chat (or Customize → Plugins → upload), then click to install.
 3. Type `/email-setup` or say "set up my email".
 
