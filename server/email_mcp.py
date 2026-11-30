@@ -637,7 +637,7 @@ def handle(req):
     if method == "initialize":
         return {"protocolVersion": req.get("params", {}).get("protocolVersion", PROTOCOL_VERSION),
                 "capabilities": {"tools": {}},
-                "serverInfo": {"name": "email-smtp-imap", "version": "1.2.0"}}
+                "serverInfo": {"name": "email-smtp-imap", "version": "1.3.0"}}
     if method == "tools/list":
         return {"tools": tool_list()}
     if method == "tools/call":
